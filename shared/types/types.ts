@@ -1,6 +1,16 @@
 import type { Device, SettingType } from "./settings"
 
-export type MessageOpCode = "read.device" | "write.settings"
+export type MessageOpCode = "read.device" | "write.settings" | "read.logs" | "write.logStream"
+
+export type LogValueType = 'bool' | 'i8' | 'u8' | 'i16' | 'u16' | 'i32' | 'u32' | 'i64' | 'u64' | 'f32' | 'f64'
+export type LogEntry = {
+    level: number
+    timestamp: number
+    format: string
+    values: [LogValueType, boolean | number | bigint][]
+}
+
+export type LogStatus = { state: 'start' | 'end' | 'error', result: number }
 
 export type Message<TPayload> = {
     msgType: "request" | "response" | "event"

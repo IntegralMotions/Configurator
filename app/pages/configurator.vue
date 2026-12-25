@@ -1,6 +1,6 @@
 <template>
   <UnsupportedBrowser>
-    <UContainer class="py-5 space-y-6">
+    <UContainer class="py-5 space-y-6" :style="sessionActive ? { paddingBottom: `calc(${logPanelHeight} + 1.25rem)` } : undefined">
       <header class="flex items-center justify-between">
         <div class="flex items-center gap-2">
           <Icon name="ph:sliders-horizontal" size="22" />
@@ -85,11 +85,14 @@
       <UAlert v-else icon="i-heroicons-information-circle" title="Not connected"
         description="Select your serial port and connect to load settings." />
     </UContainer>
+    <ConfiguratorLogs v-if="sessionActive" :entries="logEntries" :state="logState" :error="logError"
+      :connected="connected" @retry="startLogs" @clear="clearLogs" @resize="logPanelHeight = $event" />
   </UnsupportedBrowser>
 </template>
 
 <script setup lang="ts">
+const logPanelHeight = ref('280px')
 const { connected, reconnecting, sessionActive, busy, writing, writeError, payload, values,
   isDirty, isSettingDirty, groupDirty, settingKey, fieldErrors, failedCount, setValue,
-  connect, readAll, writeAll, resetGroup } = useConfigurator()
+  connect, readAll, writeAll, resetGroup, logEntries, logState, logError, startLogs, clearLogs } = useConfigurator()
 </script>
