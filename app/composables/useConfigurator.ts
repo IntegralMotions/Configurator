@@ -1,4 +1,9 @@
+import { classifyLogMessage, type LogStreamState } from '../utils/logs'
+import type { LogEntry } from '../../shared/types/types'
+
 const WRITE_TIMEOUT_MS = 5000
+const LOG_START_TIMEOUT_MS = 10000
+const MAX_LOG_ENTRIES = 5000
 
 type ChangedSetting = {
   address: number
@@ -13,6 +18,10 @@ export const useConfigurator = () => {
   const busy = ref(false)
   const writing = ref(false)
   const writeError = ref<string | null>(null)
+  const logEntries = shallowRef<LogEntry[]>([])
+  const logState = ref<LogStreamState>('disconnected')
+  const logError = ref<string | null>(null)
+  let logStartTimer: ReturnType<typeof setTimeout> | null = null
   const device = useState<Device>('config.payload', () => ({
     deviceInfo: { model: null, firmwareVersion: null },
     modules: [],
@@ -88,6 +97,7 @@ export const useConfigurator = () => {
       sessionActive.value = false
       preservedChanges = {}
       rejectPendingWrite(new Error('Disconnected while writing'))
+      stopLogs()
       await usb.close()
       return
     }
@@ -101,6 +111,7 @@ export const useConfigurator = () => {
       })
       sessionActive.value = true
       await readAll()
+      await startLogs()
     } catch (error) {
       sessionActive.value = false
       writeError.value = error instanceof Error ? error.message : 'Connecting to the device failed.'
@@ -111,6 +122,7 @@ export const useConfigurator = () => {
   }
 
   function handleUnexpectedDisconnect() {
+    stopLogs()
     preservedChanges = Object.fromEntries(
       Object.keys(values.value)
         .filter(key => values.value[key] !== defaults.value[key])
@@ -121,6 +133,37 @@ export const useConfigurator = () => {
 
   async function handleReconnect() {
     await readAll()
+    await startLogs()
+  }
+
+  function clearLogTimer() {
+    if (logStartTimer) clearTimeout(logStartTimer)
+    logStartTimer = null
+  }
+
+  function stopLogs() {
+    clearLogTimer()
+    logState.value = 'disconnected'
+  }
+
+  async function startLogs() {
+    if (!usb.connected.value) return
+    clearLogTimer()
+    logEntries.value = []
+    logError.value = null
+    logState.value = 'waiting'
+    try {
+      await usb.writeMsgpack(READ_LOGS_REQUEST)
+      if (logState.value === 'waiting') {
+        logStartTimer = setTimeout(() => {
+          logState.value = 'error'
+          logError.value = 'The board did not start the log transfer. It may not support logging yet.'
+        }, LOG_START_TIMEOUT_MS)
+      }
+    } catch (error) {
+      logState.value = 'error'
+      logError.value = error instanceof Error ? error.message : 'Could not request logs.'
+    }
   }
 
   async function readAll() {
@@ -245,7 +288,21 @@ export const useConfigurator = () => {
   }
 
   function receive(message: any) {
-    console.log('Received message:', message)
+    const log = classifyLogMessage(message)
+    if (log) {
+      if (log.kind === 'status') {
+        clearLogTimer()
+        if (log.state === 'error' || log.result !== 0) {
+          logState.value = 'error'
+          logError.value = `Log transfer stopped (board result ${log.result}).`
+        } else {
+          logState.value = log.state === 'start' ? 'history' : 'live'
+        }
+      } else if (logState.value === 'history' || logState.value === 'live') {
+        logEntries.value = [...logEntries.value.slice(-(MAX_LOG_ENTRIES - 1)), log.entry]
+      }
+      return
+    }
     if (message?.opCode === 'read.device' && message.msgType === 'response' && message.payload) {
       loadDevice(message.payload)
       return
@@ -258,11 +315,15 @@ export const useConfigurator = () => {
     }
   }
 
-  onScopeDispose(() => rejectPendingWrite(new Error('Configurator closed while writing')))
+  onScopeDispose(() => {
+    stopLogs()
+    rejectPendingWrite(new Error('Configurator closed while writing'))
+  })
 
   return {
     connected, reconnecting, sessionActive, busy, writing, writeError, payload: device, values, defaults,
     isDirty, isSettingDirty, moduleDirty, groupDirty, settingKey, fieldErrors, failedCount, setValue,
-    loadPayload: loadDevice, connect, readAll, writeAll, resetGroup
+    loadPayload: loadDevice, connect, readAll, writeAll, resetGroup,
+    logEntries, logState, logError, startLogs, clearLogs: () => { logEntries.value = [] }
   }
 }

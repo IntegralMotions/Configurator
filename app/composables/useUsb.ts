@@ -49,6 +49,7 @@ export const useUsb = () => {
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let restartReceiver: (() => Promise<void>) | null = null
   let startOptions: StartOptions = {}
+  let writeQueue: Promise<void> = Promise.resolve()
 
   const isSecure = computed(() => isClient && window.isSecureContext)
   const serialSupported = computed(() => isClient && "serial" in navigator)
@@ -277,7 +278,6 @@ export const useUsb = () => {
         if (done) break
         if (!value || value.length === 0) continue
 
-        console.log(`|SERIAL| raw rx: ${toHex(value)}`)
         yield value
       }
     } finally {
@@ -291,15 +291,9 @@ export const useUsb = () => {
     void (async () => {
       for await (const chunk of rawChunkStream(stream)) {
         const frames = cobsDec.pushFrames(chunk)
-        if (frames.length === 0) {
-          console.log(`|SERIAL| cobs pending (no complete frame yet)`)
-        }
-
         for (const frame of frames) {
-          console.log(`|SERIAL| cobs decoded: ${toHex(frame)}`)
           try {
-            const value = decode(frame)
-            console.log('|SERIAL| msgpack:', JSON.stringify(value))
+            const value = decode(frame, { useBigInt64: true })
             onValue(value)
           } catch (err) {
             console.error(`|SERIAL| Invalid msgpack frame: ${toHex(frame)}`, err)
@@ -326,14 +320,17 @@ export const useUsb = () => {
   }
 
   async function write(bytes: Uint8Array) {
-    if (!serialPort.value?.writable) return
-
-    const w = serialPort.value.writable.getWriter()
-    try {
-      await w.write(bytes)
-    } finally {
-      w.releaseLock()
-    }
+    const operation = writeQueue.then(async () => {
+      if (!serialPort.value?.writable) throw new Error('Serial device is not writable')
+      const w = serialPort.value.writable.getWriter()
+      try {
+        await w.write(bytes)
+      } finally {
+        w.releaseLock()
+      }
+    })
+    writeQueue = operation.catch(() => {})
+    await operation
   }
 
   async function writeMsgpack(obj: any) {
